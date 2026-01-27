@@ -1,43 +1,67 @@
+#===============================================================================
+# Title:        Phantun Cross-Platform Release Builder
+# Author:       iHub-2020 (Modified from dndx/phantun)
+# Version:      2.0.0
+# Date:         2026-01-27
+# Description:  Build x86_64 and aarch64 binaries for OpenWrt deployment
+# Changelog:
+#   v2.0.0 (2026-01-27):
+#     - Added manual workflow dispatch with version input
+#     - Reduced build targets to x86_64/aarch64 only (OpenWrt focus)
+#     - Added default version v1.0.0 for manual triggers
+#     - Removed MIPS build jobs (not needed for target platforms)
+#   v1.0.0 (Original):
+#     - Multi-arch builds with tag-based triggers
+#===============================================================================
+
 name: Build Releases
+
 on:
+  # 保留原有tag触发方式
   push:
     tags:
       - v*.*.*
+  
+  # 新增：手动触发
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. v1.0.0)'
+        required: false
+        default: 'v1.0.0'
+        type: string
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build-cross:
+  build-openwrt:
     runs-on: ubuntu-latest
     env:
       RUST_BACKTRACE: full
     strategy:
       matrix:
         target:
-          - x86_64-unknown-linux-gnu
+          # x86_64 平台
           - x86_64-unknown-linux-musl
-          - i686-unknown-linux-gnu
-          - i686-unknown-linux-musl
-          - armv7-unknown-linux-gnueabihf
-          - armv7-unknown-linux-musleabihf
-          - arm-unknown-linux-gnueabihf
-          - arm-unknown-linux-musleabihf
-          - aarch64-unknown-linux-gnu
+          # ARM64 平台 (适用于ARM架构OpenWrt)
           - aarch64-unknown-linux-musl
 
     steps:
       - uses: actions/checkout@v5
+      
       - uses: actions-rs/toolchain@v1
         with:
           toolchain: stable
           target: ${{ matrix.target }}
           override: true
+      
       - uses: actions-rs/cargo@v1
         with:
           use-cross: true
           command: build
           args: --release --target ${{ matrix.target }}
+      
       - name: Rename artifacts and compress
         run: |
           cd target/${{ matrix.target }}/release
@@ -49,42 +73,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: target/${{ matrix.target }}/release/*.zip
-          prerelease: ${{ contains(github.ref, '-') }}
-          update_existing: true
-
-  build-mips-nightly:
-    runs-on: ubuntu-latest
-    env:
-      RUST_BACKTRACE: full
-    strategy:
-      matrix:
-        target:
-          - mips-unknown-linux-musl
-          - mips64-unknown-linux-muslabi64
-          - mipsel-unknown-linux-musl
-
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions-rs/toolchain@v1
-        with:
-          toolchain: nightly
-          override: true
-          components: rust-src
-      - uses: actions-rs/cargo@v1
-        with:
-          use-cross: true
-          command: build
-          args: --release --target ${{ matrix.target }} -Z build-std
-      - name: Rename artifacts and compress
-        run: |
-          cd target/${{ matrix.target }}/release
-          mv client phantun_client
-          mv server phantun_server
-          zip phantun_${{ matrix.target }}_nightly.zip phantun_client phantun_server
-
-      - name: Upload Github Assets
-        uses: softprops/action-gh-release@v2
-        with:
-          files: target/${{ matrix.target }}/release/*.zip
-          prerelease: ${{ contains(github.ref, '-') }}
+          # 手动触发时使用输入版本，tag触发时使用tag名
+          tag_name: ${{ github.event.inputs.version || github.ref_name }}
+          prerelease: ${{ contains(github.event.inputs.version || github.ref_name, '-') }}
           update_existing: true
