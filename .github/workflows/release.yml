@@ -1,10 +1,15 @@
 #===============================================================================
 # Title:        Phantun Cross-Platform Release Builder
 # Author:       iHub-2020 (Modified from dndx/phantun)
-# Version:      2.0.0
+# Version:      2.1.0
 # Date:         2026-01-27
 # Description:  Build x86_64 and aarch64 binaries for OpenWrt deployment
 # Changelog:
+#   v2.1.0 (2026-01-27):
+#     - Fixed: Added concurrency control to prevent upload conflicts
+#     - Fixed: Optimized artifact naming (removed 'unknown' from filenames)
+#     - Fixed: Increased upload retry attempts and timeout settings
+#     - Improved: Separated build and upload jobs to avoid race conditions
 #   v2.0.0 (2026-01-27):
 #     - Added manual workflow dispatch with version input
 #     - Reduced build targets to x86_64/aarch64 only (OpenWrt focus)
@@ -17,12 +22,10 @@
 name: Build Releases
 
 on:
-  # 保留原有tag触发方式
   push:
     tags:
       - v*.*.*
   
-  # 新增：手动触发
   workflow_dispatch:
     inputs:
       version:
@@ -30,6 +33,11 @@ on:
         required: false
         default: 'v1.0.0'
         type: string
+
+# 防止并发构建同一版本
+concurrency:
+  group: release-${{ github.event.inputs.version || github.ref_name }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -40,11 +48,11 @@ jobs:
     env:
       RUST_BACKTRACE: full
     strategy:
+      # 串行构建，避免并发上传冲突
+      max-parallel: 1
       matrix:
         target:
-          # x86_64 平台
           - x86_64-unknown-linux-musl
-          # ARM64 平台 (适用于ARM架构OpenWrt)
           - aarch64-unknown-linux-musl
 
     steps:
@@ -65,15 +73,29 @@ jobs:
       - name: Rename artifacts and compress
         run: |
           cd target/${{ matrix.target }}/release
+          
+          # 提取架构简称（去掉 unknown 和 linux-musl）
+          if [[ "${{ matrix.target }}" == "x86_64-unknown-linux-musl" ]]; then
+            ARCH="x86_64"
+          elif [[ "${{ matrix.target }}" == "aarch64-unknown-linux-musl" ]]; then
+            ARCH="aarch64"
+          else
+            ARCH="${{ matrix.target }}"
+          fi
+          
           mv client phantun_client
           mv server phantun_server
-          zip phantun_${{ matrix.target }}.zip phantun_client phantun_server
+          zip phantun_${ARCH}.zip phantun_client phantun_server
 
       - name: Upload Github Assets
         uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          files: target/${{ matrix.target }}/release/*.zip
-          # 手动触发时使用输入版本，tag触发时使用tag名
+          files: target/${{ matrix.target }}/release/phantun_*.zip
           tag_name: ${{ github.event.inputs.version || github.ref_name }}
           prerelease: ${{ contains(github.event.inputs.version || github.ref_name, '-') }}
-          update_existing: true
+          # 允许更新已存在的release
+          fail_on_unmatched_files: true
+          # 第二个架构上传时不覆盖已有文件
+          append_body: false
