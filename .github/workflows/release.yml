@@ -5,6 +5,11 @@
 # Date:         2026-01-27
 # Description:  Build x86_64 and aarch64 binaries for OpenWrt deployment
 # Changelog:
+#   v2.1.2 (2026-01-30):
+#     - Fixed: Replaced deprecated actions-rs/toolchain and actions-rs/cargo
+#     - Updated: Using dtolnay/rust-toolchain@stable for Rust installation
+#     - Updated: Using taiki-e/setup-cross-toolchain-action for cross compilation
+#     - Improved: Modern GitHub Actions without deprecation warnings
 #   v2.1.1 (2026-01-30):
 #     - Fixed: Changed fail_on_unmatched_files to false to prevent upload failures
 #     - Fixed: Added timeout and error handling for upload step
@@ -62,17 +67,18 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       
-      - uses: actions-rs/toolchain@v1
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: stable
-          target: ${{ matrix.target }}
-          override: true
+          targets: ${{ matrix.target }}
       
-      - uses: actions-rs/cargo@v1
+      - name: Build with cross
+        uses: taiki-e/setup-cross-toolchain-action@v1
         with:
-          use-cross: true
-          command: build
-          args: --release --target ${{ matrix.target }}
+          target: ${{ matrix.target }}
+      
+      - name: Build release
+        run: cargo build --release --target ${{ matrix.target }}
       
       - name: Rename artifacts and compress
         run: |
