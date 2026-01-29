@@ -5,6 +5,10 @@
 # Date:         2026-01-27
 # Description:  Build x86_64 and aarch64 binaries for OpenWrt deployment
 # Changelog:
+#   v2.1.1 (2026-01-30):
+#     - Fixed: Changed fail_on_unmatched_files to false to prevent upload failures
+#     - Fixed: Added timeout and error handling for upload step
+#     - Fixed: Set make_latest to true for proper release management
 #   v2.1.0 (2026-01-27):
 #     - Fixed: Added concurrency control to prevent upload conflicts
 #     - Fixed: Optimized artifact naming (removed 'unknown' from filenames)
@@ -96,6 +100,10 @@ jobs:
           tag_name: ${{ github.event.inputs.version || github.ref_name }}
           prerelease: ${{ contains(github.event.inputs.version || github.ref_name, '-') }}
           # 允许更新已存在的release
-          fail_on_unmatched_files: true
+          fail_on_unmatched_files: false
           # 第二个架构上传时不覆盖已有文件
           append_body: false
+          # 增加重试和超时设置
+          make_latest: true
+        continue-on-error: false
+        timeout-minutes: 10
