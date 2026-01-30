@@ -1,10 +1,16 @@
 #===============================================================================
-# Title:        Phantun Cross-Platform Release Builder
+# Title:        Phantun Cross-Platform Release Builder (Professional Versioning)
 # Author:       iHub-2020 (Modified from dndx/phantun)
-# Version:      2.2.0
+# Version:      3.0.0
 # Date:         2026-01-30
 # Description:  Build x86_64 and aarch64 binaries for OpenWrt deployment
 # Changelog:
+#   v3.0.0 (2026-01-30):
+#     - Added: Professional version management with auto-increment from v1.0.0
+#     - Added: Support for manual version specification
+#     - Added: Version bump type selection (patch/minor/major)
+#     - Added: Version history tracking via GitHub API
+#     - Enhanced: Comprehensive release notes with build information
 #   v2.2.0 (2026-01-30):
 #     - Renamed: Changed workflow file name to build-phantun-release.yml
 #     - Optimized: Improved workflow name and description
@@ -32,20 +38,33 @@
 #     - Multi-arch builds with tag-based triggers
 #===============================================================================
 
-name: Build Phantun Release
+name: build-phantun-binaries
 
 on:
   push:
     tags:
-      - v*.*.*
-  
-  workflow_dispatch:
+      - 'v*' 
+    branches:
+      - master
+      - main
+  workflow_dispatch: # 允许手动触发
     inputs:
       version:
-        description: 'Release version (e.g. v1.0.0)'
+        description: 'Version number (e.g., 1.2.3, leave empty for auto-increment)'
         required: false
-        default: 'v1.0.0'
         type: string
+      version_bump:
+        description: 'Version bump type (when version is empty)'
+        required: false
+        type: choice
+        default: 'patch'
+        options:
+          - patch  # 默认: +0.0.1
+          - minor  # +0.1.0
+          - major  # +1.0.0
+
+permissions:
+  contents: write # 赋予写权限，以便发布 Release
 
 # 防止并发构建同一版本
 concurrency:
@@ -56,20 +75,22 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build-openwrt:
+  build:
+    name: Build for ${{ matrix.arch }}
     runs-on: ubuntu-latest
-    env:
-      RUST_BACKTRACE: full
     strategy:
-      # 串行构建，避免并发上传冲突
-      max-parallel: 1
       matrix:
-        target:
-          - x86_64-unknown-linux-musl
-          - aarch64-unknown-linux-musl
+        include:
+          - arch: x86_64
+            target: x86_64-unknown-linux-musl
+            output_name: phantun_x86_64
+          - arch: aarch64
+            target: aarch64-unknown-linux-musl
+            output_name: phantun_aarch64
 
     steps:
-      - uses: actions/checkout@v5
+      - name: Checkout code
+        uses: actions/checkout@v5
       
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -84,36 +105,127 @@ jobs:
       - name: Build release
         run: cargo build --release --target ${{ matrix.target }}
       
-      - name: Rename artifacts and compress
+      - name: Prepare Release Files
         run: |
           cd target/${{ matrix.target }}/release
           
-          # 提取架构简称（去掉 unknown 和 linux-musl）
-          if [[ "${{ matrix.target }}" == "x86_64-unknown-linux-musl" ]]; then
-            ARCH="x86_64"
-          elif [[ "${{ matrix.target }}" == "aarch64-unknown-linux-musl" ]]; then
-            ARCH="aarch64"
-          else
-            ARCH="${{ matrix.target }}"
-          fi
-          
+          # 重命名二进制文件
           mv client phantun_client
           mv server phantun_server
-          zip phantun_${ARCH}.zip phantun_client phantun_server
+          
+          # 验证文件类型和大小
+          file phantun_client phantun_server
+          ls -lh phantun_client phantun_server
+          
+          # 创建压缩包
+          zip ${{ matrix.output_name }}.zip phantun_client phantun_server
 
-      - name: Upload Github Assets
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.output_name }}
+          path: target/${{ matrix.target }}/release/${{ matrix.output_name }}.zip
+          retention-days: 7
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Prepare Release Files
+        run: |
+          echo "=== Downloaded artifacts ==="
+          find artifacts -type f -ls
+
+      # 【核心改进】专业版本管理：自动递增版本号
+      - name: Determine Version
+        id: version
+        run: |
+          # 如果手动指定了版本号，直接使用
+          if [ -n "${{ github.event.inputs.version }}" ]; then
+            VERSION="${{ github.event.inputs.version }}"
+            echo "Using manual version: $VERSION"
+          else
+            # 获取最新的 release 版本
+            LATEST_TAG=$(curl -s https://api.github.com/repos/${{ github.repository }}/releases/latest | jq -r '.tag_name // "v0.0.0"')
+            echo "Latest tag: $LATEST_TAG"
+            
+            # 如果没有任何 release，从 v1.0.0 开始
+            if [ "$LATEST_TAG" = "null" ] || [ "$LATEST_TAG" = "v0.0.0" ]; then
+              VERSION="1.0.0"
+              echo "No previous releases found, starting from v1.0.0"
+            else
+              # 解析版本号 (移除 v 前缀)
+              CURRENT_VERSION=${LATEST_TAG#v}
+              IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT_VERSION"
+              
+              # 根据 bump 类型递增版本
+              BUMP_TYPE="${{ github.event.inputs.version_bump || 'patch' }}"
+              case $BUMP_TYPE in
+                major)
+                  MAJOR=$((MAJOR + 1))
+                  MINOR=0
+                  PATCH=0
+                  ;;
+                minor)
+                  MINOR=$((MINOR + 1))
+                  PATCH=0
+                  ;;
+                patch|*)
+                  PATCH=$((PATCH + 1))
+                  ;;
+              esac
+              
+              VERSION="$MAJOR.$MINOR.$PATCH"
+              echo "Auto-incremented version ($BUMP_TYPE): $VERSION"
+            fi
+          fi
+          
+          echo "release_tag=v$VERSION" >> $GITHUB_OUTPUT
+          echo "version_number=$VERSION" >> $GITHUB_OUTPUT
+          echo "is_prerelease=false" >> $GITHUB_OUTPUT
+          
+          echo "Final version: v$VERSION"
+
+      # 创建新版本 Release（不再覆盖旧版本）
+      - name: Create Release
         uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.release_tag }}
+          name: phantun v${{ steps.version.outputs.version_number }}
+          body: |
+            ## phantun v${{ steps.version.outputs.version_number }}
+            
+            专业版本发布，支持版本历史追踪。
+            
+            ### 下载链接
+            - `phantun_x86_64.zip` - x86_64 架构 (静态编译)
+            - `phantun_aarch64.zip` - aarch64 架构 (静态编译，适用于 R2S 等设备)
+            
+            ### 构建信息
+            - 版本号: v${{ steps.version.outputs.version_number }}
+            - 构建时间: ${{ github.event.head_commit.timestamp }}
+            - 提交 SHA: ${{ github.sha }}
+            - 触发方式: ${{ github.event_name }}
+            
+            ### 在 OpenWrt Makefile 中使用
+            ```makefile
+            # 动态获取最新版本
+            PKG_VERSION:=$(shell curl -s https://api.github.com/repos/${{ github.repository }}/releases/latest | grep '"tag_name"' | cut -d'"' -f4 | sed 's/^v//')
+            MANUAL_DOWNLOAD_URL:=https://github.com/${{ github.repository }}/releases/download/v$(PKG_VERSION)
+            ```
+            
+            ### 版本历史
+            - 所有历史版本都会保留，不再覆盖
+            - 支持回滚到任意历史版本
+            - 版本号遵循语义化版本控制 (SemVer)
+          prerelease: false
+          files: |
+            artifacts/phantun_x86_64/phantun_x86_64.zip
+            artifacts/phantun_aarch64/phantun_aarch64.zip
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          files: target/${{ matrix.target }}/release/phantun_*.zip
-          tag_name: ${{ github.event.inputs.version || github.ref_name }}
-          prerelease: ${{ contains(github.event.inputs.version || github.ref_name, '-') }}
-          # 允许更新已存在的release
-          fail_on_unmatched_files: false
-          # 第二个架构上传时不覆盖已有文件
-          append_body: false
-          # 增加重试和超时设置
-          make_latest: true
-        continue-on-error: false
-        timeout-minutes: 10
