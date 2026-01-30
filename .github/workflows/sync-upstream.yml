@@ -1,0 +1,155 @@
+#===============================================================================
+# Title:        Phantun Upstream Sync Workflow
+# Author:       iHub-2020
+# Version:      1.0.0
+# Date:         2026-01-30
+# Description:  Automatically sync updates from upstream phantun repository
+#               while preserving local .github folder modifications
+# Repository:   https://github.com/dndx/phantun (upstream)
+#===============================================================================
+
+name: Sync Upstream
+
+on:
+  # 每天 UTC 02:00 (北京时间 10:00) 自动检查
+  schedule:
+    - cron: '0 2 * * *'
+  
+  # 支持手动触发
+  workflow_dispatch:
+    inputs:
+      force_sync:
+        description: 'Force sync even if no changes detected'
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout current repository
+        uses: actions/checkout@v5
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 0
+      
+      - name: Configure Git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+      
+      - name: Add upstream remote
+        run: |
+          git remote add upstream https://github.com/dndx/phantun.git
+          git fetch upstream
+      
+      - name: Check for upstream changes
+        id: check_changes
+        run: |
+          # 获取上游最新提交
+          UPSTREAM_COMMIT=$(git rev-parse upstream/master)
+          CURRENT_COMMIT=$(git rev-parse HEAD)
+          
+          echo "upstream_commit=$UPSTREAM_COMMIT" >> $GITHUB_OUTPUT
+          echo "current_commit=$CURRENT_COMMIT" >> $GITHUB_OUTPUT
+          
+          # 检查是否有新的提交
+          if [ "$UPSTREAM_COMMIT" != "$CURRENT_COMMIT" ] || [ "${{ github.event.inputs.force_sync }}" == "true" ]; then
+            echo "has_changes=true" >> $GITHUB_OUTPUT
+            echo "发现上游更新或强制同步"
+          else
+            echo "has_changes=false" >> $GITHUB_OUTPUT
+            echo "没有发现上游更新"
+          fi
+      
+      - name: Create sync branch
+        if: steps.check_changes.outputs.has_changes == 'true'
+        run: |
+          BRANCH_NAME="sync-upstream-$(date +%Y%m%d-%H%M%S)"
+          echo "branch_name=$BRANCH_NAME" >> $GITHUB_ENV
+          git checkout -b $BRANCH_NAME
+      
+      - name: Backup .github folder
+        if: steps.check_changes.outputs.has_changes == 'true'
+        run: |
+          # 备份当前的 .github 文件夹
+          cp -r .github .github.backup
+      
+      - name: Merge upstream changes
+        if: steps.check_changes.outputs.has_changes == 'true'
+        run: |
+          # 合并上游更改，但不提交
+          git merge upstream/master --no-commit --allow-unrelated-histories || true
+          
+          # 恢复我们的 .github 文件夹
+          rm -rf .github
+          mv .github.backup .github
+          
+          # 添加所有更改
+          git add .
+          
+          # 检查是否有实际更改
+          if git diff --cached --quiet; then
+            echo "没有实际更改需要提交"
+            git reset --hard HEAD
+            exit 0
+          fi
+          
+          # 提交更改
+          git commit -m "sync: merge upstream changes ($(date +%Y-%m-%d))
+
+          Upstream commit: ${{ steps.check_changes.outputs.upstream_commit }}
+          
+          Changes synced from https://github.com/dndx/phantun
+          Local .github folder preserved to maintain custom workflows"
+      
+      - name: Push sync branch
+        if: steps.check_changes.outputs.has_changes == 'true'
+        run: |
+          git push origin ${{ env.branch_name }}
+      
+      - name: Create Pull Request
+        if: steps.check_changes.outputs.has_changes == 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { data: pr } = await github.rest.pulls.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: `🔄 Sync upstream changes (${new Date().toISOString().split('T')[0]})`,
+              head: '${{ env.branch_name }}',
+              base: 'master',
+              body: `## 🔄 上游同步更新
+
+              此 PR 自动同步了来自上游仓库的最新更改。
+
+              **上游仓库**: https://github.com/dndx/phantun
+              **上游提交**: ${{ steps.check_changes.outputs.upstream_commit }}
+              **同步时间**: ${new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}
+
+              ### ⚠️ 重要说明
+              - 本地 \`.github\` 文件夹已被保留，不会被上游更改覆盖
+              - 请仔细审查更改内容，确保没有冲突
+              - 合并前请测试构建是否正常
+
+              ### 🔍 审查清单
+              - [ ] 检查代码更改是否合理
+              - [ ] 确认构建配置没有冲突
+              - [ ] 验证功能是否正常工作
+
+              ---
+              *此 PR 由 GitHub Actions 自动创建*`
+            });
+            
+            console.log(`Created PR #${pr.number}: ${pr.html_url}`);
+      
+      - name: Summary
+        if: always()
+        run: |
+          if [ "${{ steps.check_changes.outputs.has_changes }}" == "true" ]; then
+            echo "✅ 发现上游更新，已创建同步 PR"
+          else
+            echo "ℹ️ 没有发现上游更新，无需同步"
+          fi

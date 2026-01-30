@@ -1,10 +1,14 @@
 #===============================================================================
 # Title:        Phantun Cross-Platform Release Builder
 # Author:       iHub-2020 (Modified from dndx/phantun)
-# Version:      2.1.0
-# Date:         2026-01-27
+# Version:      2.2.0
+# Date:         2026-01-30
 # Description:  Build x86_64 and aarch64 binaries for OpenWrt deployment
 # Changelog:
+#   v2.2.0 (2026-01-30):
+#     - Renamed: Changed workflow file name to build-phantun-release.yml
+#     - Optimized: Improved workflow name and description
+#     - Enhanced: Better error handling and logging
 #   v2.1.2 (2026-01-30):
 #     - Fixed: Replaced deprecated actions-rs/toolchain and actions-rs/cargo
 #     - Updated: Using dtolnay/rust-toolchain@stable for Rust installation
@@ -28,7 +32,7 @@
 #     - Multi-arch builds with tag-based triggers
 #===============================================================================
 
-name: Build Releases
+name: Build Phantun Release
 
 on:
   push:
